@@ -1,13 +1,118 @@
 name: Update Major Version Tag
 
-on:
+# Moves the floating major tag (vX) to a release when its version tag
+# (vX.Y.Z) is pushed. Releases are made from the GitHub Releases UI, which
+# creates the version tag.
+#
+# The work is split between two jobs:
+#   * `verify` checks that the tag is a version on main, so that a tag that
+#     cannot be released fails before anyone is asked to approve.
+#   * `update-majorver` moves the major tag. It runs in the `release`
+#     environment, so it waits for a reviewer's approval, and it repeats the
+#     check itself.
+#
+# Neither job checks the repository out into the workspace, runs code from
+# the repository or uses the GITHUB_TOKEN. Keep it that way when editing this
+# file.
+#
+# Credentials: the floating major tags are covered by a tag ruleset that the
+# GITHUB_TOKEN cannot bypass. `update-majorver` pushes the major tag with a
+# deploy key, stored as the RELEASE_DEPLOY_KEY secret of the `release`
+# environment so that it is readable only after the approval.
+#
+# See "Releasing" in README.md.
+
+"on":
   push:
-    tags:
-      - 'v*'
+    # Full version tags only. The floating major tag also matches `v*`, and
+    # the deploy-key push that moves it would otherwise start this workflow
+    # again for `vX`.
+    tags: ["v*.*.*"]
+
+# No GITHUB_TOKEN permissions: the repository is fetched anonymously and the
+# major tag is pushed with the deploy key.
+permissions: {}
 
 jobs:
+  verify:
+    name: Verify the release tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Git objects only, fetched without credentials into a bare repository
+      # outside the workspace: nothing is checked out.
+      - name: Verify the tag is a version on main
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Tag '$GITHUB_REF_NAME' is not of the form vX.Y.Z. Cannot release."
+            exit 1
+          fi
+          git init --quiet --bare "$RUNNER_TEMP/release.git"
+          cd "$RUNNER_TEMP/release.git"
+          git fetch --quiet --no-tags "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" \
+            "+refs/heads/main:refs/remotes/origin/main" \
+            "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          commit="$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")"
+          if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($commit) is not on main. Releases are tagged on main."
+            exit 1
+          fi
+
+  # Holds the deploy key. Must not run repository or dependency code (see the
+  # notes at the top of this file).
   update-majorver:
     name: Update Major Version Tag
+    needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
     steps:
-      - uses: nowactions/update-majorver@v1
+      # The tag is resolved from the remote again, after the approval.
+      - name: Verify the tag is a version on main
+        id: tag
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Tag '$GITHUB_REF_NAME' is not of the form vX.Y.Z. Cannot release."
+            exit 1
+          fi
+          git init --quiet --bare "$RUNNER_TEMP/release.git"
+          cd "$RUNNER_TEMP/release.git"
+          git fetch --quiet --no-tags "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" \
+            "+refs/heads/main:refs/remotes/origin/main" \
+            "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          commit="$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")"
+          if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($commit) is not on main. Releases are tagged on main."
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "major-tag=${GITHUB_REF_NAME%%.*}" >> "$GITHUB_OUTPUT"
+
+      # Plain git over SSH with the deploy key. The key is written outside the
+      # workspace, used for this one push and removed when the step ends.
+      - name: Move the floating major-version tag
+        env:
+          DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          RELEASE_COMMIT: ${{ steps.tag.outputs.commit }}
+          MAJOR_TAG: ${{ steps.tag.outputs.major-tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::error::RELEASE_DEPLOY_KEY is not set in the release environment. See \"Releasing\" in README.md."
+            exit 1
+          fi
+          ssh_dir="$RUNNER_TEMP/release-ssh"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          install -d -m 700 "$ssh_dir"
+          (umask 077 && printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key")
+          # github.com's Ed25519 host key, as published at
+          # https://api.github.com/meta (`ssh_keys`).
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$ssh_dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i $ssh_dir/key -o IdentitiesOnly=yes -o IdentityAgent=none -o UserKnownHostsFile=$ssh_dir/known_hosts -o StrictHostKeyChecking=yes"
+
+          cd "$RUNNER_TEMP/release.git"
+          git push --force "git@github.com:${GITHUB_REPOSITORY}.git" \
+            "${RELEASE_COMMIT}:refs/tags/${MAJOR_TAG}"
+          echo "Moved ${MAJOR_TAG} to ${RELEASE_COMMIT} (${GITHUB_REF_NAME})."
