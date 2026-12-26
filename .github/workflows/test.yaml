@@ -1,0 +1,112 @@
+name: Test
+
+# Runs the action from this checkout against the sample package in
+# tests/sample-package. Nothing is uploaded to PyPI: no job here has the
+# `id-token: write` permission, and the sample package has no trusted
+# publisher.
+
+"on":
+  push:
+    branches: ["**"]
+    # Full version tags only, so that moving a floating major tag (vX) does
+    # not start this workflow again.
+    tags: ["v*.*.*"]
+  pull_request: {}
+
+# Jobs get a read-only token by default. A job that needs more declares it.
+permissions:
+  contents: read
+
+jobs:
+  build-and-publish:
+    name: Build without uploading
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the action with uploads disabled
+        uses: ./
+        with:
+          upload: "false"
+          working-directory: tests/sample-package
+
+      - name: Check the distribution and the uv version
+        run: |
+          set -euo pipefail
+          ls -l tests/sample-package/dist
+          test -f tests/sample-package/dist/sample_package-0.0.0.tar.gz
+          test -f tests/sample-package/dist/sample_package-0.0.0-py3-none-any.whl
+          expected="$(sed -n 's/^ *DEFAULT_UV_VERSION: "\(.*\)"$/\1/p' action.yaml)"
+          installed="$(uv --version | cut -d ' ' -f 2)"
+          echo "uv $installed installed; the action pins $expected"
+          test -n "$expected"
+          test "$installed" = "$expected"
+
+  build:
+    name: Build and store the distribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the action in the build mode
+        uses: ./
+        with:
+          mode: build
+          working-directory: tests/sample-package
+          artifact-name: sample-package
+          uv-version: "0.13.17"
+
+      - name: Check the uv version
+        run: |
+          set -euo pipefail
+          installed="$(uv --version | cut -d ' ' -f 2)"
+          echo "uv $installed installed"
+          test "$installed" = "0.13.17"
+
+  # Runs the publish mode up to the upload. The upload itself has to fail:
+  # the mode requires trusted publishing and this job cannot get an OIDC
+  # token, so uv stops before it uploads anything.
+  publish:
+    name: Publish without a trusted publisher
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [build]
+
+    steps:
+      # Only to make the action available as `./`. A real publish job checks
+      # out nothing.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the action in the publish mode (the upload is expected to fail)
+        id: publish
+        continue-on-error: true
+        uses: ./
+        with:
+          mode: publish
+          artifact-name: sample-package
+
+      - name: Check that only the upload failed
+        env:
+          OUTCOME: ${{ steps.publish.outcome }}
+        run: |
+          set -euo pipefail
+          test "$OUTCOME" = "failure"
+          dist="$RUNNER_TEMP/build-and-publish-to-pypi/sample-package/dist"
+          ls -l "$dist"
+          test -f "$dist/sample_package-0.0.0.tar.gz"
+          test -f "$dist/sample_package-0.0.0-py3-none-any.whl"
+          test "$(find "$dist" -type f | wc -l)" -eq 2
+          expected="$(sed -n 's/^ *DEFAULT_UV_VERSION: "\(.*\)"$/\1/p' action.yaml)"
+          installed="$(uv --version | cut -d ' ' -f 2)"
+          echo "uv $installed installed; the action pins $expected"
+          test "$installed" = "$expected"
