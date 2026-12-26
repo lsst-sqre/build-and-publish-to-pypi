@@ -11,12 +11,57 @@ inputs:
     description: "Working directory"
     required: false
     default: "."
+  uv-version:
+    description: >
+      Version of uv to install. Defaults to the package's required-version
+      setting for uv if it has one, and otherwise to the version pinned by
+      this release of the action.
+    required: false
+    default: ""
 runs:
   using: "composite"
   steps:
+    - name: Select the uv version
+      id: config
+      shell: bash
+      env:
+        # The uv version installed when the caller does not choose one.
+        # Dependabot does not update this value: bump it by hand (see
+        # "Releasing" in README.md).
+        DEFAULT_UV_VERSION: "0.14.0"
+        REQUESTED_UV_VERSION: ${{ inputs.uv-version }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+
+        # An explicit uv-version input wins. Otherwise, if a uv.toml or
+        # pyproject.toml in the package directory, or in a directory above it
+        # up to the workspace, mentions required-version, the version is left
+        # empty so that setup-uv and uv apply that setting as they did before
+        # this action pinned a version. Everything else gets the pinned
+        # default.
+        version="$REQUESTED_UV_VERSION"
+        if [ -z "$version" ]; then
+          version="$DEFAULT_UV_VERSION"
+          dir="$(cd "$WORKING_DIRECTORY" && pwd)"
+          while :; do
+            if grep -qs 'required-version' "$dir/uv.toml" "$dir/pyproject.toml"; then
+              version=""
+              break
+            fi
+            parent="$(dirname "$dir")"
+            if [ "$dir" = "$GITHUB_WORKSPACE" ] || [ "$parent" = "$dir" ]; then
+              break
+            fi
+            dir="$parent"
+          done
+        fi
+        echo "uv-version=$version" >> "$GITHUB_OUTPUT"
+
     - name: Set up uv
-      uses: astral-sh/setup-uv@v7
+      uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       with:
+        version: ${{ steps.config.outputs.uv-version }}
         enable-cache: false
 
     - name: Build the package
