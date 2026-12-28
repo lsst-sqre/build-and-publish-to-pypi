@@ -12,25 +12,29 @@ name: Update Major Version Tag
 #     check itself.
 #
 # Neither job checks the repository out into the workspace, runs code from
-# the repository or uses the GITHUB_TOKEN. Keep it that way when editing this
-# file.
+# the repository or uses the GITHUB_TOKEN. The only action in the workflow is
+# GitHub's `actions/create-github-app-token`, pinned by commit, in
+# `update-majorver`. Keep it that way when editing this file.
 #
 # Credentials: the floating major tags are covered by a tag ruleset that the
-# GITHUB_TOKEN cannot bypass. `update-majorver` pushes the major tag with a
-# deploy key, stored as the RELEASE_DEPLOY_KEY secret of the `release`
-# environment so that it is readable only after the approval.
+# GITHUB_TOKEN cannot bypass. `update-majorver` pushes the major tag as the
+# repository's release GitHub App, which is on that ruleset's bypass list.
+# The App's private key is the RELEASE_APP_PRIVATE_KEY secret of the
+# `release` environment, so it is readable only after the approval, and the
+# job exchanges it for a one-hour token limited to `contents: write` on this
+# repository.
 #
 # See "Releasing" in README.md.
 
 "on":
   push:
     # Full version tags only. The floating major tag also matches `v*`, and
-    # the deploy-key push that moves it would otherwise start this workflow
+    # the release App's push that moves it would otherwise start this workflow
     # again for `vX`.
     tags: ["v*.*.*"]
 
 # No GITHUB_TOKEN permissions: the repository is fetched anonymously and the
-# major tag is pushed with the deploy key.
+# major tag is pushed with a release App token.
 permissions: {}
 
 jobs:
@@ -59,8 +63,8 @@ jobs:
             exit 1
           fi
 
-  # Holds the deploy key. Must not run repository or dependency code (see the
-  # notes at the top of this file).
+  # Holds the release App key. Must not run repository or dependency code (see
+  # the notes at the top of this file).
   update-majorver:
     name: Update Major Version Tag
     needs: verify
@@ -90,29 +94,47 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "major-tag=${GITHUB_REF_NAME%%.*}" >> "$GITHUB_OUTPUT"
 
-      # Plain git over SSH with the deploy key. The key is written outside the
-      # workspace, used for this one push and removed when the step ends.
+      # Fails with a clear message when the release App is not configured. Only
+      # whether the values are set reaches this step, not the values.
+      - name: Check the release App configuration
+        env:
+          HAS_CLIENT_ID: ${{ vars.RELEASE_APP_CLIENT_ID != '' }}
+          HAS_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_CLIENT_ID" != "true" ] || [ "$HAS_PRIVATE_KEY" != "true" ]; then
+            echo "::error::RELEASE_APP_CLIENT_ID (variable) or RELEASE_APP_PRIVATE_KEY (secret) is not set in the release environment. See \"Releasing\" in README.md."
+            exit 1
+          fi
+
+      # The token lasts an hour, is limited to `contents: write` on this
+      # repository, and is revoked when the job ends. Do not give this job
+      # `id-token: write`: with it, the action would try OpenID Connect
+      # instead of failing when the private key is missing.
+      - name: Create a release App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      # Plain git over HTTPS with the App token. The credential reaches git
+      # through the environment, so it is never written to disk or put on a
+      # command line.
       - name: Move the floating major-version tag
         env:
-          DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
           RELEASE_COMMIT: ${{ steps.tag.outputs.commit }}
           MAJOR_TAG: ${{ steps.tag.outputs.major-tag }}
         run: |
           set -euo pipefail
-          if [ -z "$DEPLOY_KEY" ]; then
-            echo "::error::RELEASE_DEPLOY_KEY is not set in the release environment. See \"Releasing\" in README.md."
-            exit 1
-          fi
-          ssh_dir="$RUNNER_TEMP/release-ssh"
-          trap 'rm -rf "$ssh_dir"' EXIT
-          install -d -m 700 "$ssh_dir"
-          (umask 077 && printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key")
-          # github.com's Ed25519 host key, as published at
-          # https://api.github.com/meta (`ssh_keys`).
-          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$ssh_dir/known_hosts"
-          export GIT_SSH_COMMAND="ssh -F /dev/null -i $ssh_dir/key -o IdentitiesOnly=yes -o IdentityAgent=none -o UserKnownHostsFile=$ssh_dir/known_hosts -o StrictHostKeyChecking=yes"
+          auth="$(printf 'x-access-token:%s' "$APP_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}"
 
           cd "$RUNNER_TEMP/release.git"
-          git push --force "git@github.com:${GITHUB_REPOSITORY}.git" \
+          git push --force "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" \
             "${RELEASE_COMMIT}:refs/tags/${MAJOR_TAG}"
           echo "Moved ${MAJOR_TAG} to ${RELEASE_COMMIT} (${GITHUB_REF_NAME})."

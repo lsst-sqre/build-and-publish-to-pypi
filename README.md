@@ -323,17 +323,24 @@ The pieces it depends on are repository settings:
 | Setting | Purpose |
 | ------- | ------- |
 | `release` environment | Required reviewer, no administrator bypass, deployments limited to `v*.*.*` tags. |
-| `RELEASE_DEPLOY_KEY` secret of the `release` environment | Private half of a deploy key with write access, used only to push the floating `vX` tag. It is readable only by a job running in the environment, so only after approval. |
+| Release GitHub App (`build-and-publish-to-pypi-release`) | Owned by the organization and installed on this repository only, with the single permission "Contents: Read and write". It is used only to push the floating `vX` tag. |
+| `RELEASE_APP_CLIENT_ID` variable and `RELEASE_APP_PRIVATE_KEY` secret of the `release` environment | The App's client ID and private key. The key is readable only by a job running in the environment, so only after approval. The job exchanges it for a one-hour token limited to this repository. |
 | Tag ruleset for `vX.Y.Z` | Blocks updating and deleting version tags. Anyone with write access can still create them. |
-| Tag ruleset for the floating major tags | Restricts creating, updating and deleting `vX` tags to its bypass list, which should hold deploy keys only so that the `update-majorver` job is the one way to move them. The `GITHUB_TOKEN` is not on it. |
+| Tag ruleset for the floating major tags | Restricts creating, updating and deleting `vX` tags to its bypass list, which should hold the release App only so that the `update-majorver` job is the one way to move them. The `GITHUB_TOKEN` is not on it. |
 
-To create or rotate the deploy key:
+To set up the release App (an organization owner does this once):
 
-```sh
-ssh-keygen -t ed25519 -N '' -C 'build-and-publish-to-pypi release' -f release-deploy-key
-gh repo deploy-key add release-deploy-key.pub --repo lsst-sqre/build-and-publish-to-pypi --allow-write --title 'Release workflow (major tag)'
-gh secret set RELEASE_DEPLOY_KEY --repo lsst-sqre/build-and-publish-to-pypi --env release < release-deploy-key
-rm release-deploy-key release-deploy-key.pub
-```
+1. Register a GitHub App owned by `lsst-sqre` named `build-and-publish-to-pypi-release`. Set the homepage URL to this repository, turn the webhook off, grant the repository permission "Contents: Read and write" and nothing else, and choose "Only on this account".
+2. Install the App on `lsst-sqre` with only this repository selected.
+3. Generate a private key for the App, then store the App's client ID and the key in the `release` environment:
 
-When rotating, delete the old key with `gh repo deploy-key delete`.
+   ```sh
+   gh variable set RELEASE_APP_CLIENT_ID --repo lsst-sqre/build-and-publish-to-pypi --env release --body '<client ID>'
+   gh secret set RELEASE_APP_PRIVATE_KEY --repo lsst-sqre/build-and-publish-to-pypi --env release < private-key.pem
+   rm private-key.pem
+   ```
+
+4. Add the App to the bypass list of the "Major version tags" ruleset, and to no other ruleset.
+
+To rotate the key, generate a new one in the App's settings, set the secret again and delete the old key there.
+Do not use this App in another workflow or store its key anywhere else: whatever holds the key can move the major tag.
