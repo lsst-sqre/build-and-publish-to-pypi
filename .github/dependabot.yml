@@ -13,6 +13,21 @@ updates:
         patterns:
           - "*"
 
+  # The version of prek that the Lint workflow and "make init" install
+  # (.github/requirements/prek.txt).
+  - package-ecosystem: 'pip'
+    directory: '/.github/requirements'
+    schedule:
+      interval: "monthly"
+      time: "03:00"
+      timezone: "America/New_York"
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        patterns:
+          - "*"
+
   # The hooks in .pre-commit-config.yaml, which the Lint workflow runs. An
   # update moves the commit in the "rev" of each hook repository together
   # with the tag in its "frozen" comment.

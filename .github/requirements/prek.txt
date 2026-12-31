@@ -1,0 +1,3 @@
+# Version of prek used by the Lint workflow and by "make init". Dependabot
+# keeps it current.
+prek==0.6.2

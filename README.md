@@ -293,10 +293,16 @@ We do this to make the GitHub Actions of all our software projects more consiste
 
 ### Lint hooks
 
-The `Lint` workflow runs the hooks in `.pre-commit-config.yaml` with pre-commit, and `make init` installs them in your clone.
+[prek](https://github.com/j178/prek) runs the hooks in `.pre-commit-config.yaml`, in the `Lint` workflow and in your clone.
+`make init` installs prek and the git hook that runs the hooks at each commit.
+To run every hook on every file, as the `Lint` workflow does, run `prek run --all-files`.
+
+The prek version is pinned in `.github/requirements/prek.txt`, which both the `Lint` workflow and `make init` read.
+Dependabot updates that pin.
+
 Each hook repository is pinned to a commit, with the tag of that commit in a comment (`rev: <commit SHA>  # frozen: <tag>`).
 Dependabot updates the commit and the comment together each month, once a release is seven days old.
-To update the hooks by hand, run `pre-commit autoupdate --freeze`; without `--freeze`, pre-commit replaces the commits with tags.
+To update the hooks by hand, run `prek autoupdate --freeze`; without `--freeze`, prek replaces the commits with tags.
 
 ### Testing
 
