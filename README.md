@@ -291,6 +291,13 @@ This repository provides a **composite** GitHub Action, a type of action that pa
 We do this to make the GitHub Actions of all our software projects more consistent and easier to maintain.
 [You can learn more about composite actions in the GitHub documentation.](https://docs.github.com/en/actions/creating-actions/creating-a-composite-action)
 
+### Lint hooks
+
+The `Lint` workflow runs the hooks in `.pre-commit-config.yaml` with pre-commit, and `make init` installs them in your clone.
+Each hook repository is pinned to a commit, with the tag of that commit in a comment (`rev: <commit SHA>  # frozen: <tag>`).
+Dependabot updates the commit and the comment together each month, once a release is seven days old.
+To update the hooks by hand, run `pre-commit autoupdate --freeze`; without `--freeze`, pre-commit replaces the commits with tags.
+
 ### Testing
 
 The `Test` workflow (`.github/workflows/test.yaml`) runs the action from the checkout against the package in `tests/sample-package`: the default mode with uploads disabled, the `build` mode, and the `publish` mode up to the upload, which is expected to fail there because the workflow has no trusted publisher.

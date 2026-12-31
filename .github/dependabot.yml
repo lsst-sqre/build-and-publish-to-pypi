@@ -10,3 +10,19 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  # The hooks in .pre-commit-config.yaml, which the Lint workflow runs. An
+  # update moves the commit in the "rev" of each hook repository together
+  # with the tag in its "frozen" comment.
+  - package-ecosystem: 'pre-commit'
+    directory: '/'
+    schedule:
+      interval: "monthly"
+      time: "03:00"
+      timezone: "America/New_York"
+    cooldown:
+      default-days: 7
+    groups:
+      pre-commit:
+        patterns:
+          - "*"
