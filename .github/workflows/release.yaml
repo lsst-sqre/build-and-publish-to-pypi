@@ -1,13 +1,195 @@
 name: Update Major Version Tag
 
-on:
+# Moves the floating major tag (vX) to a release when its version tag
+# (vX.Y.Z) is pushed. Releases are made from the GitHub Releases UI, which
+# creates the version tag.
+#
+# The work is split between two jobs:
+#   * `verify` checks that the tag is a version on main, so that a tag that
+#     cannot be released fails before anyone is asked to approve.
+#   * `update-majorver` moves the major tag. It runs in the `release`
+#     environment, so it waits for a reviewer's approval, and it repeats the
+#     check itself.
+#
+# Neither job checks the repository out into the workspace, runs code from
+# the repository or uses the GITHUB_TOKEN. The only action in the workflow is
+# GitHub's `actions/create-github-app-token`, pinned by commit, in
+# `update-majorver`. Keep it that way when editing this file.
+#
+# Credentials: the floating major tags are covered by a tag ruleset that the
+# GITHUB_TOKEN cannot bypass. `update-majorver` pushes the major tag as the
+# repository's release GitHub App, which is on that ruleset's bypass list.
+# The App's private key is the RELEASE_APP_PRIVATE_KEY secret of the
+# `release` environment, so it is readable only after the approval, and the
+# job exchanges it for a one-hour token limited to `contents: write` on this
+# repository.
+#
+# See "Releasing" in README.md.
+
+"on":
   push:
-    tags:
-      - 'v*'
+    # Full version tags only. The floating major tag also matches `v*`, and
+    # the release App's push that moves it would otherwise start this workflow
+    # again for `vX`.
+    tags: ["v*.*.*"]
+
+# No GITHUB_TOKEN permissions: the repository is fetched anonymously and the
+# major tag is pushed with a release App token.
+permissions: {}
 
 jobs:
+  verify:
+    name: Verify the release tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Git objects only, fetched without credentials into a bare repository
+      # outside the workspace: nothing is checked out.
+      - name: Verify the tag is a version on main
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Tag '$GITHUB_REF_NAME' is not of the form vX.Y.Z. Cannot release."
+            exit 1
+          fi
+          git init --quiet --bare "$RUNNER_TEMP/release.git"
+          cd "$RUNNER_TEMP/release.git"
+          git fetch --quiet --no-tags "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" \
+            "+refs/heads/main:refs/remotes/origin/main" \
+            "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          commit="$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")"
+          # GITHUB_SHA is what the tag pointed to when it was pushed. Peeling
+          # it covers an annotated tag.
+          pushed="$(git rev-parse --verify --quiet "${GITHUB_SHA}^{commit}" || true)"
+          if [ "$commit" != "$pushed" ]; then
+            echo "::error::$GITHUB_REF_NAME now points to $commit, not to the commit this run was started for ($GITHUB_SHA). Cannot release."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($commit) is not on main. Releases are tagged on main."
+            exit 1
+          fi
+
+  # Holds the release App key. Must not run repository or dependency code (see
+  # the notes at the top of this file).
   update-majorver:
     name: Update Major Version Tag
+    needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
     steps:
-      - uses: nowactions/update-majorver@v1
+      # Fails with a clear message when the release App is not configured. Only
+      # whether the values are set reaches this step, not the values.
+      - name: Check the release App configuration
+        env:
+          HAS_CLIENT_ID: ${{ vars.RELEASE_APP_CLIENT_ID != '' }}
+          HAS_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_CLIENT_ID" != "true" ] || [ "$HAS_PRIVATE_KEY" != "true" ]; then
+            echo "::error::RELEASE_APP_CLIENT_ID (variable) or RELEASE_APP_PRIVATE_KEY (secret) is not set in the release environment. See \"Releasing\" in README.md."
+            exit 1
+          fi
+
+      # The tag is resolved from the remote again, after the approval.
+      #
+      # The tag must still be the commit this run was started for. The
+      # floating major tag may only move forward: if it exists, it must point
+      # to an ancestor of the release commit, or to that commit itself when
+      # this job is re-run.
+      - name: Verify the tag and the major tag
+        id: tag
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Tag '$GITHUB_REF_NAME' is not of the form vX.Y.Z. Cannot release."
+            exit 1
+          fi
+          major_tag="${GITHUB_REF_NAME%%.*}"
+          remote="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git init --quiet --bare "$RUNNER_TEMP/release.git"
+          cd "$RUNNER_TEMP/release.git"
+          git fetch --quiet --no-tags "$remote" \
+            "+refs/heads/main:refs/remotes/origin/main" \
+            "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          commit="$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")"
+          # GITHUB_SHA is what the tag pointed to when it was pushed. Peeling
+          # it covers an annotated tag.
+          pushed="$(git rev-parse --verify --quiet "${GITHUB_SHA}^{commit}" || true)"
+          if [ "$commit" != "$pushed" ]; then
+            echo "::error::$GITHUB_REF_NAME now points to $commit, not to the commit this run was started for ($GITHUB_SHA). Cannot release."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($commit) is not on main. Releases are tagged on main."
+            exit 1
+          fi
+          # Where the major tag points now. `git ls-remote --exit-code` exits
+          # with 2 when the remote has no such tag. `major_ref` is the value
+          # of the ref itself (a tag object if the tag is annotated), which is
+          # what the push below expects to replace.
+          status=0
+          git ls-remote --exit-code "$remote" "refs/tags/${major_tag}" > /dev/null || status=$?
+          major_ref=''
+          case "$status" in
+            0)
+              git fetch --quiet --no-tags "$remote" \
+                "+refs/tags/${major_tag}:refs/tags/${major_tag}"
+              major_ref="$(git rev-parse --verify "refs/tags/${major_tag}")"
+              major_commit="$(git rev-parse --verify "refs/tags/${major_tag}^{commit}")"
+              if ! git merge-base --is-ancestor "$major_commit" "$commit"; then
+                echo "::error::${major_tag} points to $major_commit, which is not an ancestor of $GITHUB_REF_NAME ($commit). Moving it would take ${major_tag} back to an older release, so it is left where it is."
+                exit 1
+              fi
+              ;;
+            2)
+              echo "${major_tag} does not exist yet; this release creates it."
+              ;;
+            *)
+              echo "::error::Could not read ${major_tag} from $remote (git ls-remote exited with $status)."
+              exit 1
+              ;;
+          esac
+          {
+            echo "commit=$commit"
+            echo "major-tag=$major_tag"
+            echo "major-ref=$major_ref"
+          } >> "$GITHUB_OUTPUT"
+
+      # The token lasts an hour, is limited to `contents: write` on this
+      # repository, and is revoked when the job ends. Do not give this job
+      # `id-token: write`: with it, the action would try OpenID Connect
+      # instead of failing when the private key is missing.
+      - name: Create a release App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      # Plain git over HTTPS with the App token. The credential reaches git
+      # through the environment, so it is never written to disk or put on a
+      # command line.
+      - name: Move the floating major-version tag
+        env:
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_COMMIT: ${{ steps.tag.outputs.commit }}
+          MAJOR_TAG: ${{ steps.tag.outputs.major-tag }}
+          MAJOR_REF: ${{ steps.tag.outputs.major-ref }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "$APP_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}"
+
+          # Replace the major tag only if it still has the value that was
+          # checked above (an empty MAJOR_REF means it must not exist), so a
+          # release that finished in the meantime is not overwritten.
+          cd "$RUNNER_TEMP/release.git"
+          git push --force-with-lease="refs/tags/${MAJOR_TAG}:${MAJOR_REF}" \
+            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" \
+            "${RELEASE_COMMIT}:refs/tags/${MAJOR_TAG}"
+          echo "${MAJOR_TAG} points to ${RELEASE_COMMIT} (${GITHUB_REF_NAME})."

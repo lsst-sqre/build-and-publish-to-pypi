@@ -1,31 +1,136 @@
 name: "Build and publish to PyPI"
 description: >
   This composite action builds a Python package's distribution with uv and
-  uploads it to PyPI.
+  uploads it to PyPI. The build and the upload can also run on their own, so
+  that they can be split between two jobs.
 inputs:
+  mode:
+    description: >
+      What the action does. "build-and-publish" builds the package and uploads
+      it to PyPI in one job. "build" builds the package and stores the
+      distribution as a workflow artifact. "publish" downloads that artifact
+      and uploads it to PyPI.
+    required: false
+    default: "build-and-publish"
   upload:
-    description: "Enable PyPI Uploads"
+    description: >
+      Enable PyPI uploads in the "build-and-publish" mode. The other modes
+      ignore this input.
     required: false
     default: "true"
   working-directory:
-    description: "Working directory"
+    description: >
+      Directory containing the package to build. Not used in the "publish"
+      mode.
     required: false
     default: "."
+  artifact-name:
+    description: >
+      Name of the workflow artifact that carries the distribution from a
+      "build" job to a "publish" job.
+    required: false
+    default: "python-package-distributions"
+  uv-version:
+    description: >
+      Version of uv to install. Defaults to the package's required-version
+      setting for uv if it has one, and otherwise to the version pinned by
+      this release of the action.
+    required: false
+    default: ""
 runs:
   using: "composite"
   steps:
+    - name: Check the inputs and select the uv version
+      id: config
+      shell: bash
+      env:
+        # The uv version installed when the caller does not choose one.
+        # Dependabot does not update this value: bump it by hand (see
+        # "Releasing" in README.md).
+        DEFAULT_UV_VERSION: "0.14.0"
+        MODE: ${{ inputs.mode }}
+        REQUESTED_UV_VERSION: ${{ inputs.uv-version }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+      run: |
+        set -euo pipefail
+
+        case "$MODE" in
+          build-and-publish | build | publish) ;;
+          *)
+            echo "::error::The mode input must be build-and-publish, build or publish."
+            exit 1
+            ;;
+        esac
+
+        # An explicit uv-version input wins. Otherwise, if a uv.toml or
+        # pyproject.toml in the package directory, or in a directory above it
+        # up to the workspace, mentions required-version, the version is left
+        # empty so that setup-uv and uv apply that setting as they did before
+        # this action pinned a version. Everything else gets the pinned
+        # default. There is no package to look at in the publish mode.
+        version="$REQUESTED_UV_VERSION"
+        if [ -z "$version" ]; then
+          version="$DEFAULT_UV_VERSION"
+          if [ "$MODE" != "publish" ]; then
+            dir="$(cd "$WORKING_DIRECTORY" && pwd)"
+            while :; do
+              if grep -qs 'required-version' "$dir/uv.toml" "$dir/pyproject.toml"; then
+                version=""
+                break
+              fi
+              parent="$(dirname "$dir")"
+              if [ "$dir" = "$GITHUB_WORKSPACE" ] || [ "$parent" = "$dir" ]; then
+                break
+              fi
+              dir="$parent"
+            done
+          fi
+        fi
+        echo "uv-version=$version" >> "$GITHUB_OUTPUT"
+
     - name: Set up uv
-      uses: astral-sh/setup-uv@v7
+      uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       with:
+        version: ${{ steps.config.outputs.uv-version }}
         enable-cache: false
+        # A publish job has no checkout, so its workspace is empty.
+        ignore-empty-workdir: ${{ inputs.mode == 'publish' }}
 
     - name: Build the package
+      if: inputs.mode != 'publish'
       run: uv build --no-sources
       shell: bash
       working-directory: ${{ inputs.working-directory }}
 
     - name: Publish
-      if: fromJSON(inputs.upload) == true
+      if: inputs.mode == 'build-and-publish' && fromJSON(inputs.upload) == true
       run: uv publish
       shell: bash
       working-directory: ${{ inputs.working-directory }}
+
+    - name: Store the distribution
+      if: inputs.mode == 'build'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ inputs.working-directory }}/dist/
+        if-no-files-found: error
+        # A publish job can wait up to 30 days for approval in its
+        # environment, and the artifact has to outlive that wait.
+        retention-days: 30
+
+    # The artifact is unpacked outside the workspace, into a directory of its
+    # own, so that the upload contains the files from the build job and
+    # nothing else.
+    - name: Download the distribution
+      if: inputs.mode == 'publish'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ runner.temp }}/build-and-publish-to-pypi/${{ inputs.artifact-name }}/dist
+
+    - name: Publish the downloaded distribution
+      if: inputs.mode == 'publish'
+      run: uv publish --trusted-publishing always
+      shell: bash
+      working-directory: ${{ runner.temp }}/build-and-publish-to-pypi/${{ inputs.artifact-name }}

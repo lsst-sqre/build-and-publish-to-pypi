@@ -1,0 +1,15 @@
+# A minimal package that the Test workflow builds with this action. It is
+# never uploaded to PyPI.
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sample-package"
+version = "0.0.0"
+description = "Sample package for testing the build-and-publish-to-pypi action."
+requires-python = ">=3.10"
+
+[tool.setuptools]
+py-modules = ["sample_package"]

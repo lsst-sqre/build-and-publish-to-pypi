@@ -1,25 +1,40 @@
 name: Lint
 
-on: [push, pull_request]
+"on":
+  push:
+    branches: ["**"]
+    # Full version tags only, so that moving a floating major tag (vX) does
+    # not start this workflow again.
+    tags: ["v*.*.*"]
+  pull_request: {}
+
+# Jobs get a read-only token by default. A job that needs more declares it.
+permissions:
+  contents: read
 
 jobs:
 
+  # prek runs the hooks. The job keeps the id and the name it had before,
+  # because status checks are matched by job name.
   pre-commit:
     name: Lint with pre-commit
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
 
-      - name: Install pre-commit
-        run: |
-          pip install --upgrade pre-commit
-          pre-commit install
+      # The prek version is pinned in .github/requirements/prek.txt, which
+      # Dependabot keeps current.
+      - name: Install prek
+        run: python -m pip install -r .github/requirements/prek.txt
 
-      - name: Run pre-commit
-        run: pre-commit run --all-files
+      # The hooks in .pre-commit-config.yaml, at the commits it pins.
+      - name: Run the hooks
+        run: prek run --all-files
