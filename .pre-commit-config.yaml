@@ -1,6 +1,19 @@
 # Each hook repository is pinned to a commit, with the tag of that commit in
 # the "frozen" comment. Dependabot updates both together. To update by hand,
-# run "prek autoupdate --freeze"; without "--freeze" it writes tags.
+# run:
+#
+#     prek autoupdate --freeze --cooldown-days 7 \
+#         --exclude-tag '*-{alpha,beta,rc}*' \
+#         --exclude-tag '*[0-9]{a,b,rc}[0-9]*' \
+#         --exclude-tag '*.dev[0-9]*'
+#
+# Without "--freeze", "prek autoupdate" replaces the commits with tags.
+# "--cooldown-days 7" skips a release that is less than seven days old, as
+# Dependabot does. The "--exclude-tag" patterns skip pre-release tags, which
+# "prek autoupdate" takes when one is the newest tag.
+#
+# The pin covers the hook repository only. A hook's dependencies are still
+# installed from PyPI.
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0

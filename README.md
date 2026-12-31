@@ -301,8 +301,25 @@ The prek version is pinned in `.github/requirements/prek.txt`, which both the `L
 Dependabot updates that pin.
 
 Each hook repository is pinned to a commit, with the tag of that commit in a comment (`rev: <commit SHA>  # frozen: <tag>`).
-Dependabot updates the commit and the comment together each month, once a release is seven days old.
-To update the hooks by hand, run `prek autoupdate --freeze`; without `--freeze`, prek replaces the commits with tags.
+The pin covers the hook repository only: when prek sets up a hook, the hook's Python dependencies still come from PyPI at their newest versions.
+prek has its own implementations of the `trailing-whitespace` and `check-yaml` hooks and runs those in place of the code in the hook repository, so these two hooks change with the prek version.
+
+Dependabot updates the hooks each month, and changes the commit and the comment together.
+Every Dependabot version update in `.github/dependabot.yml` (the actions, prek and the hooks) waits until a release is seven days old.
+Security updates do not wait.
+
+To update the hooks by hand, run:
+
+```sh
+prek autoupdate --freeze --cooldown-days 7 \
+    --exclude-tag '*-{alpha,beta,rc}*' \
+    --exclude-tag '*[0-9]{a,b,rc}[0-9]*' \
+    --exclude-tag '*.dev[0-9]*'
+```
+
+Do not run a plain `prek autoupdate`.
+Without `--freeze` it replaces the commits with tags, and without the `--exclude-tag` patterns it takes a pre-release, such as `v4.0.0-alpha.8`, `10.0.0b4` or `1.0.dev1`, when that is the newest tag of a hook repository.
+`--cooldown-days 7` is the same seven-day wait that Dependabot applies.
 
 ### Testing
 
